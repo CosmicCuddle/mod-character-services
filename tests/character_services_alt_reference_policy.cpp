@@ -35,12 +35,20 @@ int main()
     buyer.realmCap = 4;
     assert(Resolve(Mode::Automatic, 0, Alternatives(buyer, candidates))->target == 4);
     buyer.rawStage = 4;
-    assert(Alternatives(buyer, candidates).empty());
+    assert(Resolve(Mode::Manual, 3, Alternatives(buyer, candidates))->guid == 3);
+    assert(!HasCatchUp(buyer, *Resolve(Mode::Manual, 3, Alternatives(buyer, candidates))));
     buyer.rawStage = 6;
     buyer.serviceCap = buyer.realmCap = 0;
     candidates.push_back({12,42,13,12,true,true});
     assert(Resolve(Mode::Automatic, 0, Alternatives(buyer, candidates))->guid == 12);
     assert(Resolve(Mode::Automatic, 0, Alternatives(buyer, candidates))->target == 7);
     buyer.rawStage = 7;
-    assert(Alternatives(buyer, candidates).empty());
+    auto linked = Resolve(Mode::Automatic, 0, Alternatives(buyer, candidates));
+    assert(linked && linked->guid == 12);
+    assert(!HasCatchUp(buyer, *linked));
+    assert(Resolve(Mode::Manual, 3, Alternatives(buyer, candidates))->guid == 3);
+    buyer.rawStage = 0;
+    assert(HasCatchUp(buyer, *Resolve(Mode::Manual, 3, Alternatives(buyer, candidates))));
+    buyer.rawStage = 18;
+    assert(Resolve(Mode::Automatic, 0, Alternatives(buyer, candidates))->guid == 12);
 }

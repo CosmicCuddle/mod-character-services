@@ -41,7 +41,7 @@ struct Offer
 inline std::vector<Offer> Alternatives(Buyer const& buyer, std::vector<Candidate> const& candidates)
 {
     std::vector<Offer> offers;
-    if (!buyer.guid || !buyer.account || buyer.rawStage >= 7)
+    if (!buyer.guid || !buyer.account || buyer.rawStage > 18)
         return offers;
 
     for (Candidate const& candidate : candidates)
@@ -64,8 +64,9 @@ inline std::vector<Offer> Alternatives(Buyer const& buyer, std::vector<Candidate
             target = std::min(target, buyer.serviceCap);
         if (buyer.realmCap)
             target = std::min(target, buyer.realmCap);
-        if (target > buyer.rawStage)
-            offers.push_back({candidate.guid, eligible, target});
+        // Reference identity remains valid even if catch-up is exhausted.
+        // A lower-tier reference is not itself a purchase offer.
+        offers.push_back({candidate.guid, eligible, target});
     }
 
     // Highest independently verified/effective progression first. Stable tie-break,
@@ -77,6 +78,12 @@ inline std::vector<Offer> Alternatives(Buyer const& buyer, std::vector<Candidate
         return a.guid < b.guid;
     });
     return offers;
+}
+
+inline bool HasCatchUp(Buyer const& buyer, Offer const& reference)
+{
+    return buyer.rawStage < 7 && reference.target > buyer.rawStage &&
+        reference.target <= 7;
 }
 
 inline std::optional<Offer> Resolve(Mode mode, std::uint32_t selectedGuid,

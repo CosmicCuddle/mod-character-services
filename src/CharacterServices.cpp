@@ -97,7 +97,15 @@ class CharacterServices : public CreatureScript
           return false;
         }
 
-        uint8 tierToPurchase = action - 100;
+        // Validate the full-width action before narrowing to uint8. Future
+        // service actions and malformed values must not wrap into a legal tier.
+        if (action > 100u + static_cast<uint32>(PROGRESSION_WOTLK_TIER_5))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+
+        uint8 tierToPurchase = static_cast<uint8>(action - 100);
 
         // Validate the purchase before taking any money so a failed service never costs gold
         if (!CanPurchaseProgressionTier(player, tierToPurchase))

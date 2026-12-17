@@ -38,8 +38,14 @@ class CharacterServices : public CreatureScript
       if (sConfigMgr->GetOption<bool>("CharacterServices.FactionChange.Enable", false))
         AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/inv_bannerpvp_03:50:50|tChange My Faction", GOSSIP_SENDER_MAIN, 4, "Confirm Faction Change.", GetServiceCost(player, 4), false);
       
-      // Add progression tier purchase option if enabled
-      if (sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
+      // The new progression mode must never expose the old tier debit.
+      // Until a verified purchase caller exists, this is read-only information.
+      if (UsesManagedProgressionMenu(player))
+      {
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Review my progression", GOSSIP_SENDER_MAIN, ManagedProgressionStatusAction);
+      }
+      // Preserve the established tier menu when the new features are off.
+      else if (sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
       {
         uint8 currentTier = sIndividualProgression->GetPlayerProgressionFromQuests(player);
         uint8 maxAllowedTier = sConfigMgr->GetOption<uint8>("CharacterServices.ProgressionTier.MaxApplicableTier", 0);
@@ -81,17 +87,32 @@ class CharacterServices : public CreatureScript
       return true;
     }
 
-    bool OnGossipSelect(Player* player, Creature* /*creature*/, uint32 /*sender*/, uint32 action) override
+    bool OnGossipSelect(Player* player, Creature* /*creature*/, uint32 sender, uint32 action) override
     {
       if (!player || !player->GetSession())
           return false;
           
       ClearGossipMenuFor(player);
 
+      // Never allow a stale/forged legacy tier selection to bypass the
+      // replacement menu. The status action cannot debit or grant anything.
+      if (action == ManagedProgressionStatusAction)
+      {
+        if (sender != GOSSIP_SENDER_MAIN || !sConfigMgr->GetOption<bool>("CharacterServices.Enable", false) ||
+            !UsesManagedProgressionMenu(player))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        ShowManagedProgressionStatus(player);
+        CloseGossipMenuFor(player);
+        return true;
+      }
+
       // Handle progression tier purchases (action IDs 100+)
       if (action >= 100)
       {
-        if (!sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
+        if (UsesManagedProgressionMenu(player) || !sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
         {
           CloseGossipMenuFor(player);
           return false;
@@ -168,6 +189,50 @@ class CharacterServices : public CreatureScript
       CloseGossipMenuFor(player);
 
       return true;
+    }
+
+    // Disjoint from identity services (1-4) and legacy progression (100+).
+    static constexpr uint32 ManagedProgressionStatusAction = 50;
+
+    bool UsesManagedProgressionMenu(Player* player) const
+    {
+      if (!player)
+        return false;
+#if defined(COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION) && COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION >= 4
+      // A reload cannot restore a legacy debit path for an attached
+      // experimental snapshot character.
+      if (player->HasPaidExpansionSnapshotLoad())
+        return true;
+#endif
+      if (sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable", false))
+        return true;
+#if defined(COSMIC_IP_PAID_EXPANSION_API_VERSION) && COSMIC_IP_PAID_EXPANSION_API_VERSION >= 1
+      // Paid expansion access and the old direct tier grants must never
+      // coexist for gated human characters.
+      if (sIndividualProgression->IsPaidExpansionActive() && sIndividualProgression->isNormalAccount(player))
+        return true;
+#endif
+      return false;
+    }
+
+    void ShowManagedProgressionStatus(Player* player)
+    {
+      uint8 raw = sIndividualProgression->GetPlayerProgressionFromQuests(player);
+      ChatHandler chat(player->GetSession());
+      chat.PSendSysMessage("Your completed progression: {}.", GetProgressionTierName(raw));
+#if defined(COSMIC_IP_PAID_EXPANSION_API_VERSION) && COSMIC_IP_PAID_EXPANSION_API_VERSION >= 1
+      if (sIndividualProgression->IsPaidExpansionActive() && sIndividualProgression->isNormalAccount(player))
+      {
+        namespace E = IndividualProgressionExpansionPolicy;
+        uint8 effective = sIndividualProgression->GetEffectiveProgression(player);
+        if (effective != raw)
+          chat.PSendSysMessage("Your current access is limited to {}.", GetProgressionTierName(effective));
+        if (raw == E::VanillaFinalStage &&
+            sIndividualProgression->CanPurchaseExpansion(player, static_cast<uint8>(E::Era::Tbc), 25000000) == E::PurchaseResult::AlreadyOwned)
+          chat.PSendSysMessage("Your TBC access is recognised. Complete Into the Breach (10259) if still required for your character.");
+      }
+#endif
+      chat.PSendSysMessage("Progression purchases are not currently available. No gold has been charged.");
     }
 
     // Returns whether a standard service action (1-4) is enabled in the config.

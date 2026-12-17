@@ -12,6 +12,7 @@
 #include "DatabaseEnv.h"
 #include "Field.h"
 #include "QueryResult.h"
+#include "WorldSession.h"
 
 class CharacterServices : public CreatureScript
 {
@@ -47,6 +48,15 @@ class CharacterServices : public CreatureScript
       if (UsesManagedProgressionMenu(player))
       {
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Review my progression", GOSSIP_SENDER_MAIN, ManagedProgressionStatusAction);
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
+        // Development previews only. Do not present a confirmation or
+        // promise persistence while managed writer coverage is incomplete.
+        if (CanPreviewReferenceChange(player))
+        {
+          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review automatic reference selection (preview)",GOSSIP_SENDER_MAIN,ReferenceAutomaticPreviewAction);
+          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review unlinking my reference (preview)",GOSSIP_SENDER_MAIN,ReferenceUnlinkPreviewAction);
+        }
+#endif
       }
       // Preserve the established tier menu when the new features are off.
       else if (sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
@@ -111,6 +121,19 @@ class CharacterServices : public CreatureScript
         ShowManagedProgressionStatus(player);
         CloseGossipMenuFor(player);
         return true;
+      }
+
+      if (action==ReferenceAutomaticPreviewAction || action==ReferenceUnlinkPreviewAction)
+      {
+        bool queued=false;
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
+        if (sender==GOSSIP_SENDER_MAIN && CanPreviewReferenceChange(player))
+          queued=player->GetSession()->QueueManagedReferencePreview(action==ReferenceAutomaticPreviewAction?0:2);
+#endif
+        if (!queued)
+          ChatHandler(player->GetSession()).PSendSysMessage("Reference preview unavailable. No change was saved.");
+        CloseGossipMenuFor(player);
+        return queued;
       }
 
       // Handle progression tier purchases (action IDs 100+)
@@ -197,6 +220,21 @@ class CharacterServices : public CreatureScript
 
     // Disjoint from identity services (1-4) and legacy progression (100+).
     static constexpr uint32 ManagedProgressionStatusAction = 50;
+    static constexpr uint32 ReferenceAutomaticPreviewAction = 51;
+    static constexpr uint32 ReferenceUnlinkPreviewAction = 52;
+
+    bool CanPreviewReferenceChange(Player* player) const
+    {
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
+      return player && player->GetSession() && player->HasPaidExpansionSnapshotLoad() &&
+          player->GetSession()->GetSecurity()==SEC_PLAYER && !player->IsGameMaster() &&
+          sIndividualProgression->isNormalAccount(player) &&
+          sConfigMgr->GetOption<bool>("CharacterServices.Enable",false) &&
+          sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable",false);
+#else
+      return false;
+#endif
+    }
 
     bool UsesManagedProgressionMenu(Player* player) const
     {

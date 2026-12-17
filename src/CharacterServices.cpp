@@ -50,8 +50,8 @@ class CharacterServices : public CreatureScript
       {
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Review my progression", GOSSIP_SENDER_MAIN, ManagedProgressionStatusAction);
 #if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
-        // Development previews only. Do not present a confirmation or
-        // promise persistence while managed writer coverage is incomplete.
+        // Only confirmed free preference changes may use the narrow reference
+        // transaction; paid progression and travel remain unavailable.
         if (CanPreviewReferenceChange(player))
         {
 #if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
@@ -154,8 +154,16 @@ class CharacterServices : public CreatureScript
         bool queued=false;
 #if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
         if (sender==GOSSIP_SENDER_MAIN && creature && creature->GetEntry()==390011 && CanChooseReference(player))
-          queued=player->GetSession()->QueueManagedReferenceChoice(
-            action==ReferenceAutomaticChoiceAction?0:2,&CharacterServices::CanChooseReference);
+        {
+          auto* session=player->GetSession();
+          uint8 mode=action==ReferenceAutomaticChoiceAction?0:2;
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 4
+          if (!session->CanRequestManagedReferenceChoice())
+            queued=session->QueueExclusiveReferenceChoice(mode,&CharacterServices::CanChooseReference);
+          else
+#endif
+            queued=session->QueueManagedReferenceChoice(mode,&CharacterServices::CanChooseReference);
+        }
 #endif
         if (!queued)
           ChatHandler(player->GetSession()).PSendSysMessage("Reference change unavailable. No gold was charged.");
@@ -259,7 +267,11 @@ class CharacterServices : public CreatureScript
           !player->IsBeingTeleportedNear() && !player->IsBeingTeleportedFar() &&
           !player->HasAtLoginFlag(AT_LOGIN_RENAME) && !player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) &&
           !player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) && !player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION) &&
-          player->GetSession()->CanRequestManagedReferenceChoice();
+          (player->GetSession()->CanRequestManagedReferenceChoice()
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 4
+           || sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false)
+#endif
+          );
 #else
       return false;
 #endif

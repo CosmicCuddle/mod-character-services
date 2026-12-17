@@ -44,7 +44,8 @@ class CharacterServices : public CreatureScript
         AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/inv_bannerpvp_03:50:50|tChange My Faction", GOSSIP_SENDER_MAIN, 4, "Confirm Faction Change.", GetServiceCost(player, 4), false);
       
       // The new progression mode must never expose the old tier debit.
-      // Until a verified purchase caller exists, this is read-only information.
+      // Paid progression remains unavailable until the verified purchase
+      // caller exists. Free preference changes require separate admission proof.
       if (UsesManagedProgressionMenu(player))
       {
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Review my progression", GOSSIP_SENDER_MAIN, ManagedProgressionStatusAction);
@@ -53,8 +54,20 @@ class CharacterServices : public CreatureScript
         // promise persistence while managed writer coverage is incomplete.
         if (CanPreviewReferenceChange(player))
         {
-          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review automatic reference selection (preview)",GOSSIP_SENDER_MAIN,ReferenceAutomaticPreviewAction);
-          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review unlinking my reference (preview)",GOSSIP_SENDER_MAIN,ReferenceUnlinkPreviewAction);
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
+          if (creature && creature->GetEntry()==390011 && CanChooseReference(player))
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Automatically choose my reference character",GOSSIP_SENDER_MAIN,ReferenceAutomaticChoiceAction,
+              "Use automatic reference selection? This is free and does not change your progression.",0,false);
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Unlink my reference character",GOSSIP_SENDER_MAIN,ReferenceUnlinkChoiceAction,
+              "Unlink your reference? This is free and does not remove previously purchased progression or travel.",0,false);
+          }
+          else
+#endif
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review automatic reference selection (preview)",GOSSIP_SENDER_MAIN,ReferenceAutomaticPreviewAction);
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review unlinking my reference (preview)",GOSSIP_SENDER_MAIN,ReferenceUnlinkPreviewAction);
+          }
         }
 #endif
       }
@@ -101,7 +114,7 @@ class CharacterServices : public CreatureScript
       return true;
     }
 
-    bool OnGossipSelect(Player* player, Creature* /*creature*/, uint32 sender, uint32 action) override
+    bool OnGossipSelect(Player* player, Creature* creature, uint32 sender, uint32 action) override
     {
       if (!player || !player->GetSession())
           return false;
@@ -132,6 +145,20 @@ class CharacterServices : public CreatureScript
 #endif
         if (!queued)
           ChatHandler(player->GetSession()).PSendSysMessage("Reference preview unavailable. No change was saved.");
+        CloseGossipMenuFor(player);
+        return queued;
+      }
+
+      if (action==ReferenceAutomaticChoiceAction || action==ReferenceUnlinkChoiceAction)
+      {
+        bool queued=false;
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
+        if (sender==GOSSIP_SENDER_MAIN && creature && creature->GetEntry()==390011 && CanChooseReference(player))
+          queued=player->GetSession()->QueueManagedReferenceChoice(
+            action==ReferenceAutomaticChoiceAction?0:2,&CharacterServices::CanChooseReference);
+#endif
+        if (!queued)
+          ChatHandler(player->GetSession()).PSendSysMessage("Reference change unavailable. No gold was charged.");
         CloseGossipMenuFor(player);
         return queued;
       }
@@ -222,8 +249,23 @@ class CharacterServices : public CreatureScript
     static constexpr uint32 ManagedProgressionStatusAction = 50;
     static constexpr uint32 ReferenceAutomaticPreviewAction = 51;
     static constexpr uint32 ReferenceUnlinkPreviewAction = 52;
+    static constexpr uint32 ReferenceAutomaticChoiceAction = 53;
+    static constexpr uint32 ReferenceUnlinkChoiceAction = 54;
 
-    bool CanPreviewReferenceChange(Player* player) const
+    static bool CanChooseReference(Player* player)
+    {
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
+      return CanPreviewReferenceChange(player) && player->IsInWorld() &&
+          !player->IsBeingTeleportedNear() && !player->IsBeingTeleportedFar() &&
+          !player->HasAtLoginFlag(AT_LOGIN_RENAME) && !player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) &&
+          !player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) && !player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION) &&
+          player->GetSession()->CanRequestManagedReferenceChoice();
+#else
+      return false;
+#endif
+    }
+
+    static bool CanPreviewReferenceChange(Player* player)
     {
 #if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
       return player && player->GetSession() && player->HasPaidExpansionSnapshotLoad() &&

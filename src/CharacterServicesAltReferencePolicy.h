@@ -12,6 +12,31 @@ namespace CharacterServicesAltReference
 // never construct verifiedCeiling from raw hidden quest markers alone.
 enum class Mode : std::uint8_t { Automatic, Manual, Unlinked };
 
+// An absent row is the default preference, NOT an authorized reference
+// or quote. The caller must distinguish a successful left join from error.
+struct StoredPreference
+{
+    Mode mode;
+    std::uint32_t guid;
+    std::uint64_t revision;
+};
+
+inline std::optional<StoredPreference> DecodePreference(std::uint32_t buyer,
+    std::optional<std::uint8_t> mode, std::optional<std::uint32_t> guid,
+    std::optional<std::uint64_t> revision)
+{
+    if (!buyer) return std::nullopt;
+    if (!mode && !guid && !revision) return StoredPreference{Mode::Automatic,0,0};
+    if (!mode || *mode > 2 || !revision || !*revision) return std::nullopt;
+    auto const value=static_cast<Mode>(*mode);
+    if (value == Mode::Manual)
+    {
+        if (!guid || !*guid || *guid == buyer) return std::nullopt;
+    }
+    else if (guid) return std::nullopt;
+    return StoredPreference{value,guid.value_or(0),*revision};
+}
+
 struct Candidate
 {
     std::uint32_t guid;

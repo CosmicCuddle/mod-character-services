@@ -8,6 +8,10 @@
 #include "Chat.h"
 #include "ScriptedGossip.h"
 #include "IndividualProgression.h"
+#include "CharacterServicesAltReferencePolicy.h"
+#include "DatabaseEnv.h"
+#include "Field.h"
+#include "QueryResult.h"
 
 class CharacterServices : public CreatureScript
 {
@@ -219,7 +223,7 @@ class CharacterServices : public CreatureScript
     {
       uint8 raw = sIndividualProgression->GetPlayerProgressionFromQuests(player);
       ChatHandler chat(player->GetSession());
-      chat.PSendSysMessage("Your completed progression: {}.", GetProgressionTierName(raw));
+      chat.PSendSysMessage("Your recorded progression: {}.", GetProgressionTierName(raw));
 #if defined(COSMIC_IP_PAID_EXPANSION_API_VERSION) && COSMIC_IP_PAID_EXPANSION_API_VERSION >= 1
       if (sIndividualProgression->IsPaidExpansionActive() && sIndividualProgression->isNormalAccount(player))
       {
@@ -232,7 +236,60 @@ class CharacterServices : public CreatureScript
           chat.PSendSysMessage("Your TBC access is recognised. Complete Into the Breach (10259) if still required for your character.");
       }
 #endif
+      ShowReferencePreference(player);
       chat.PSendSysMessage("Progression purchases are not currently available. No gold has been charged.");
+    }
+
+    void ShowReferencePreference(Player* player)
+    {
+      // Only an explicitly selected development mode with the managed
+      // snapshot can read the candidate schema. Never query it in legacy
+      // mode or interpret a failed query as an automatic selection.
+#if defined(COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION) && COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION >= 4
+      if (!sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable", false) ||
+          !player->HasPaidExpansionSnapshotLoad()) return;
+      namespace R = CharacterServicesAltReference;
+      auto const buyer = player->GetGUID().GetCounter();
+      auto const account = player->GetSession()->GetAccountId();
+      // One consistent read of the persisted preference and current
+      // ownership/name. This is presentation only, not earned evidence.
+      QueryResult row = CharacterDatabase.Query(
+          "SELECT r.mode,r.reference_guid,r.revision,ref.name FROM characters c "
+          "LEFT JOIN ip_alt_reference r ON r.buyer_guid=c.guid "
+          "LEFT JOIN characters ref ON ref.guid=r.reference_guid AND ref.account=c.account AND ref.deleteDate IS NULL "
+          "WHERE c.guid={} AND c.account={} AND c.deleteDate IS NULL", buyer, account);
+      ChatHandler chat(player->GetSession());
+      if (!row || row->GetRowCount()!=1)
+      {
+        chat.PSendSysMessage("Your reference preference could not be read. No reference has been selected.");
+        return;
+      }
+      auto* fields = row->Fetch();
+      auto preference = R::DecodePreference(buyer,
+          fields[0].IsNull() ? std::nullopt : std::optional<uint8>{fields[0].Get<uint8>()},
+          fields[1].IsNull() ? std::nullopt : std::optional<uint32>{fields[1].Get<uint32>()},
+          fields[2].IsNull() ? std::nullopt : std::optional<uint64>{fields[2].Get<uint64>()});
+      if (!preference)
+      {
+        chat.PSendSysMessage("Your reference preference is invalid. No reference has been selected.");
+        return;
+      }
+      switch (preference->mode)
+      {
+        case R::Mode::Automatic:
+          chat.PSendSysMessage("Reference preference: automatic. Eligible characters have not yet been verified.");
+          break;
+        case R::Mode::Manual:
+          if (fields[3].IsNull())
+            chat.PSendSysMessage("Reference preference: manual. The saved character is no longer available on this account.");
+          else
+            chat.PSendSysMessage("Reference preference: {} (manual; eligibility not verified).", fields[3].Get<std::string>());
+          break;
+        case R::Mode::Unlinked:
+          chat.PSendSysMessage("Reference preference: unlinked.");
+          break;
+      }
+#endif
     }
 
     // Returns whether a standard service action (1-4) is enabled in the config.

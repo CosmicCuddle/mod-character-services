@@ -6,6 +6,19 @@ using namespace CharacterServicesAltReference;
 
 int main()
 {
+    auto defaultPref=DecodePreference(1,std::nullopt,std::nullopt,std::nullopt);
+    assert(defaultPref && defaultPref->mode==Mode::Automatic && defaultPref->revision==0);
+    auto manualPref=DecodePreference(1,1,2,5);
+    assert(manualPref && manualPref->guid==2 && manualPref->revision==5);
+    auto unlinkedPref=DecodePreference(1,2,std::nullopt,6);
+    assert(unlinkedPref && unlinkedPref->mode==Mode::Unlinked);
+    assert(!DecodePreference(1,1,1,5));
+    assert(!DecodePreference(1,1,std::nullopt,5));
+    assert(!DecodePreference(1,0,2,5));
+    assert(!DecodePreference(1,2,0,5));
+    assert(!DecodePreference(1,3,std::nullopt,5));
+    assert(!DecodePreference(1,0,std::nullopt,0));
+    assert(!DecodePreference(1,std::nullopt,std::nullopt,5));
     Buyer buyer{1, 42, 0, 0, 0};
     std::vector<Candidate> candidates{
         {1,42,18,18,true,true}, // self

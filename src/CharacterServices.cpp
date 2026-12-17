@@ -227,7 +227,8 @@ class CharacterServices : public CreatureScript
     {
 #if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
       return player && player->GetSession() && player->HasPaidExpansionSnapshotLoad() &&
-          player->GetSession()->GetSecurity()==SEC_PLAYER && !player->IsGameMaster() &&
+          !player->GetSession()->IsHeadless() && player->GetSession()->GetSecurity()==SEC_PLAYER &&
+          !player->IsGameMaster() && !sIndividualProgression->isGMAccount(player) &&
           sIndividualProgression->isNormalAccount(player) &&
           sConfigMgr->GetOption<bool>("CharacterServices.Enable",false) &&
           sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable",false);

@@ -275,6 +275,22 @@ class CharacterServices : public CreatureScript
       }
 #endif
       ShowReferencePreference(player);
+#if defined(COSMIC_IP_ALT_OBSERVATION_REPORT_API_VERSION) && COSMIC_IP_ALT_OBSERVATION_REPORT_API_VERSION >= 1
+      if (CanPreviewReferenceChange(player))
+      {
+        auto observations=sIndividualProgression->ReadAltObservationReports(player);
+        if (!observations)
+          chat.PSendSysMessage("Saved milestone observations could not be verified.");
+        else if (observations->empty())
+          chat.PSendSysMessage("No other character has matching saved milestone observations.");
+        else
+        {
+          chat.PSendSysMessage("Saved milestone observations (not verified reference eligibility):");
+          for (auto const& report:*observations)
+            chat.PSendSysMessage("{}: {}.", report.name,GetProgressionTierName(report.observedStage));
+        }
+      }
+#endif
       chat.PSendSysMessage("Progression purchases are not currently available. No gold has been charged.");
     }
 

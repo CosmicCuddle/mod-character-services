@@ -59,6 +59,10 @@ class CharacterServices : public CreatureScript
           {
             AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Automatically choose my reference character",GOSSIP_SENDER_MAIN,ReferenceAutomaticChoiceAction,
               "Use automatic reference selection? This is free and does not change your progression.",0,false);
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 5 && defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)
+            if (!player->GetSession()->CanRequestManagedReferenceChoice())
+              AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Choose another reference character",GOSSIP_SENDER_MAIN,ReferenceManualMenuAction);
+#endif
             AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Unlink my reference character",GOSSIP_SENDER_MAIN,ReferenceUnlinkChoiceAction,
               "Unlink your reference? This is free and does not remove previously purchased progression or travel.",0,false);
           }
@@ -171,6 +175,57 @@ class CharacterServices : public CreatureScript
         return queued;
       }
 
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 5 && defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)
+      if (action==ReferenceManualMenuAction || action==ReferenceManualChoiceAction)
+      {
+        if (!creature || creature->GetEntry()!=390011 || !CanChooseReference(player) ||
+            player->GetSession()->CanRequestManagedReferenceChoice())
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        auto reports=sIndividualProgression->ReadAuditedReferenceReports(player);
+        if (!reports)
+        {
+          ChatHandler(player->GetSession()).PSendSysMessage("Verified reference eligibility is unavailable. No change was saved.");
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        if (action==ReferenceManualMenuAction)
+        {
+          if (sender!=GOSSIP_SENDER_MAIN)
+          {
+            CloseGossipMenuFor(player);
+            return false;
+          }
+          if (reports->empty())
+          {
+            ChatHandler(player->GetSession()).PSendSysMessage("No independently authorized reference characters are currently available.");
+            CloseGossipMenuFor(player);
+            return true;
+          }
+          // This is a free identity choice, not a paid tier quote. The
+          // server-owned gossip sender is the candidate GUID, not a price.
+          for (auto const& report:*reports)
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,report.name+" — "+GetProgressionTierName(report.eligibleStage),
+              report.guid,ReferenceManualChoiceAction,
+              "Choose "+report.name+" as your reference? No gold or progression changes.",0,false);
+          SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
+          return true;
+        }
+        // Re-resolve this same character; never reinterpret a stale list
+        // index as another identity or substitute the automatic reference.
+        auto chosen=std::find_if(reports->begin(),reports->end(),[sender](auto const& report){return report.guid==sender;});
+        bool queued=chosen!=reports->end() &&
+            player->GetSession()->QueueExclusiveReferenceChoice(1,&CharacterServices::CanChooseReference,
+                chosen->guid,chosen->authorizationRevision);
+        if (!queued)
+          ChatHandler(player->GetSession()).PSendSysMessage("Reference choice unavailable or stale. No gold was charged.");
+        CloseGossipMenuFor(player);
+        return queued;
+      }
+#endif
+
       // Handle progression tier purchases (action IDs 100+)
       if (action >= 100)
       {
@@ -259,6 +314,8 @@ class CharacterServices : public CreatureScript
     static constexpr uint32 ReferenceUnlinkPreviewAction = 52;
     static constexpr uint32 ReferenceAutomaticChoiceAction = 53;
     static constexpr uint32 ReferenceUnlinkChoiceAction = 54;
+    static constexpr uint32 ReferenceManualMenuAction = 55;
+    static constexpr uint32 ReferenceManualChoiceAction = 56;
 
     static bool CanChooseReference(Player* player)
     {
@@ -383,6 +440,24 @@ class CharacterServices : public CreatureScript
         chat.PSendSysMessage("Your reference preference is invalid. No reference has been selected.");
         return;
       }
+#if defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)
+      auto verified=sIndividualProgression->ReadAuditedReferenceReports(player);
+      if (verified && preference->mode!=R::Mode::Unlinked)
+      {
+        auto it=preference->mode==R::Mode::Automatic?verified->begin():
+          std::find_if(verified->begin(),verified->end(),[&](auto const& report){return report.guid==preference->guid;});
+        if (it!=verified->end())
+        {
+          chat.PSendSysMessage("Reference: {} ({}, verified eligible {}).",it->name,
+            preference->mode==R::Mode::Automatic?"automatic":"manual",GetProgressionTierName(it->eligibleStage));
+          return;
+        }
+        chat.PSendSysMessage(preference->mode==R::Mode::Automatic?
+          "Reference preference: automatic; no verified candidate is available.":
+          "Reference preference: manual; the selected character is no longer verified. Choose another or return to automatic.");
+        return;
+      }
+#endif
       switch (preference->mode)
       {
         case R::Mode::Automatic:

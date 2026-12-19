@@ -65,11 +65,26 @@ class CharacterServices : public CreatureScript
             sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
         {
 #if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
-          // Offer details are resolved only on selection; avoid three
-          // repeated database snapshots merely to open the entry menu.
-          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Early Flight Paths (50 gold)",GOSSIP_SENDER_MAIN,TravelOfferReviewAction);
-          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Purchase Next Tier",GOSSIP_SENDER_MAIN,NextOfferReviewAction);
-          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Complete Catch-Up",GOSSIP_SENDER_MAIN,BundleOfferReviewAction);
+          // Present only currently verified offers. The preview is not
+          // authority: selection and confirmation still re-read the exact
+          // character, reference and price. A bundle is possible only
+          // when two or more tiers remain (the tariff policy owns this).
+          if (auto travel=ReadReferenceOffer(player,PurchaseService::Travel))
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+              "Review Early Flight Paths ("+FormatOfferCopper(travel->tariff.total)+")",
+              GOSSIP_SENDER_MAIN,TravelOfferReviewAction);
+          if (auto next=ReadReferenceOffer(player,PurchaseService::NextTier))
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+              "Review Purchase Next Tier ("+FormatOfferCopper(next->tariff.total)+")",
+              GOSSIP_SENDER_MAIN,NextOfferReviewAction);
+            namespace T=IndividualProgressionAltTariff;
+            auto bundle=T::MakeQuote(next->tariff.start,next->ceiling,T::Kind::Complete);
+            if (bundle && next->before.money>=bundle->total)
+              AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+                "Review Complete Catch-Up ("+FormatOfferCopper(bundle->total)+")",
+                GOSSIP_SENDER_MAIN,BundleOfferReviewAction);
+          }
 #endif
           namespace E=IndividualProgressionExpansionPolicy;
           if (sIndividualProgression->CanPurchaseExpansion(player,static_cast<uint8>(E::Era::Tbc),25000000)==E::PurchaseResult::Success)

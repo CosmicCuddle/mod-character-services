@@ -58,6 +58,13 @@ class CharacterServices : public CreatureScript
         if (creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
             sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
         {
+#if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+          // Offer details are resolved only on selection; avoid three
+          // repeated database snapshots merely to open the entry menu.
+          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Early Flight Paths (50 gold)",GOSSIP_SENDER_MAIN,TravelOfferReviewAction);
+          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Purchase Next Tier",GOSSIP_SENDER_MAIN,NextOfferReviewAction);
+          AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Complete Catch-Up",GOSSIP_SENDER_MAIN,BundleOfferReviewAction);
+#endif
           namespace E=IndividualProgressionExpansionPolicy;
           if (sIndividualProgression->CanPurchaseExpansion(player,static_cast<uint8>(E::Era::Tbc),25000000)==E::PurchaseResult::Success)
             AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review The Burning Crusade passage (2,500 gold)",GOSSIP_SENDER_MAIN,TbcOfferReviewAction);
@@ -141,7 +148,8 @@ class CharacterServices : public CreatureScript
           
       ClearGossipMenuFor(player);
 #if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
-      if (action!=TbcOfferConfirmAction && action!=WrathOfferConfirmAction)
+      if (action!=TbcOfferConfirmAction && action!=WrathOfferConfirmAction &&
+          action!=TravelOfferConfirmAction && action!=NextOfferConfirmAction && action!=BundleOfferConfirmAction)
         player->GetSession()->ClearControlledRelogOffer();
 #endif
 
@@ -226,6 +234,88 @@ class CharacterServices : public CreatureScript
         return true;
       }
 #endif
+#endif
+
+#if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION >= 1 && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+      if (action==TravelOfferReviewAction || action==NextOfferReviewAction || action==BundleOfferReviewAction)
+      {
+        if (sender!=GOSSIP_SENDER_MAIN || !creature || creature->GetEntry()!=390011 ||
+            !CanChooseReference(player) ||
+            !sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        namespace P=IndividualProgressionAltPurchase;
+        auto service=action==TravelOfferReviewAction?P::Service::Travel:
+            action==NextOfferReviewAction?P::Service::NextTier:P::Service::Complete;
+        auto shown=ReadReferenceOffer(player,service);
+        if (!shown)
+        {
+          ChatHandler(player->GetSession()).PSendSysMessage("This service is not currently available for your verified reference, character state or gold balance. No gold was charged.");
+          CloseGossipMenuFor(player);
+          return true;
+        }
+        // Separate service token namespace from the existing expansion era
+        // values. The server retains the entire immutable offer.
+        auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),
+            ReferenceOfferToken(service),[offer=*shown](Player* current)
+            {
+              auto fresh=CanChooseReference(current)?ReadReferenceOffer(current,offer.service):std::nullopt;
+              if (!fresh || !SameReferenceOffer(offer,*fresh))
+              {
+                current->SendSystemMessage("The offer changed or expired. No gold was charged.");
+                return;
+              }
+              current->SendSystemMessage("Offer verified. Purchase execution is not available yet. No gold was charged.");
+            });
+        if (!token)
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        auto confirmAction=service==P::Service::Travel?TravelOfferConfirmAction:
+            service==P::Service::NextTier?NextOfferConfirmAction:BundleOfferConfirmAction;
+        std::string description=service==P::Service::Travel?
+          "Early Flight Paths: visibility only; normal faction, discovery and fares apply.":
+          "Current: "+GetProgressionTierName(shown->tariff.start)+"; target: "+
+          GetProgressionTierName(shown->tariff.target)+".";
+        if (service==P::Service::Complete)
+          description+=" Subtotal: "+FormatOfferCopper(shown->tariff.subtotal)+
+            "; convenience surcharge (15%): "+FormatOfferCopper(shown->tariff.surcharge)+".";
+        description+=" Total: "+FormatOfferCopper(shown->tariff.total)+
+          "; available: "+FormatOfferCopper(shown->before.money)+
+          ". Confirm review only? No gold will be deducted.";
+        AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Confirm review ("+FormatOfferCopper(shown->tariff.total)+")",
+          token,confirmAction,description,0,false);
+        AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Back",GOSSIP_SENDER_MAIN,ReferenceOfferBackAction);
+        SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
+        return true;
+      }
+      if (action==TravelOfferConfirmAction || action==NextOfferConfirmAction || action==BundleOfferConfirmAction)
+      {
+        namespace P=IndividualProgressionAltPurchase;
+        auto service=action==TravelOfferConfirmAction?P::Service::Travel:
+          action==NextOfferConfirmAction?P::Service::NextTier:P::Service::Complete;
+        bool queued=creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
+          player->GetSession()->ConfirmControlledRelogOffer(creature->GetGUID(),ReferenceOfferToken(service),sender);
+        if (!queued)
+        {
+          player->GetSession()->ClearControlledRelogOffer();
+          ChatHandler(player->GetSession()).PSendSysMessage("Offer expired or changed. No gold was charged.");
+        }
+        CloseGossipMenuFor(player);
+        return true;
+      }
+      if (action==ReferenceOfferBackAction)
+      {
+        if (sender!=GOSSIP_SENDER_MAIN || !creature || creature->GetEntry()!=390011 || !CanChooseReference(player))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        return OnGossipHello(player,creature);
+      }
 #endif
 
       if (action==ReferenceAutomaticPreviewAction || action==ReferenceUnlinkPreviewAction)
@@ -408,6 +498,41 @@ class CharacterServices : public CreatureScript
     static constexpr uint32 WrathOfferReviewAction = 58;
     static constexpr uint32 TbcOfferConfirmAction = 59;
     static constexpr uint32 WrathOfferConfirmAction = 60;
+    static constexpr uint32 TravelOfferReviewAction = 61;
+    static constexpr uint32 NextOfferReviewAction = 62;
+    static constexpr uint32 BundleOfferReviewAction = 63;
+    static constexpr uint32 TravelOfferConfirmAction = 64;
+    static constexpr uint32 NextOfferConfirmAction = 65;
+    static constexpr uint32 BundleOfferConfirmAction = 66;
+    static constexpr uint32 ReferenceOfferBackAction = 67;
+
+#if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION >= 1 && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+    using ReferenceOffer=IndividualProgression::ControlledReferenceOffer;
+    using PurchaseService=IndividualProgressionAltPurchase::Service;
+    static uint8 ReferenceOfferToken(PurchaseService service)
+    {
+      return static_cast<uint8>(16+static_cast<uint8>(service));
+    }
+    static std::optional<ReferenceOffer> ReadReferenceOffer(Player* player,PurchaseService service)
+    {
+      if (service==PurchaseService::Travel)
+        return sIndividualProgression->ReadControlledTravelOffer(player);
+      return sIndividualProgression->ReadControlledVanillaOffer(player,service);
+    }
+    static bool SameReferenceOffer(ReferenceOffer const& a,ReferenceOffer const& b)
+    {
+      return a.service==b.service && a.ceiling==b.ceiling && a.referenceGuid==b.referenceGuid &&
+        a.preferenceRevision==b.preferenceRevision && a.authorizationRevision==b.authorizationRevision &&
+        a.tariff.start==b.tariff.start && a.tariff.target==b.tariff.target &&
+        a.tariff.subtotal==b.tariff.subtotal && a.tariff.surcharge==b.tariff.surcharge &&
+        a.tariff.total==b.tariff.total && IndividualProgressionAltPurchase::SameSnapshot(a.before,b.before);
+    }
+    static std::string FormatOfferCopper(uint32 copper)
+    {
+      return std::to_string(copper/10000)+"g "+std::to_string(copper/100%100)+"s "+
+        std::to_string(copper%100)+"c";
+    }
+#endif
 
     static bool CanChooseReference(Player* player)
     {

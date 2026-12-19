@@ -27,6 +27,9 @@ class CharacterServices : public CreatureScript
       if (!player || !player->GetSession())
           return false;
 
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+      player->GetSession()->ClearControlledRelogOffer();
+#endif
       if (player->HasAtLoginFlag(AT_LOGIN_RENAME) || player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION))
       {
         ChatHandler(player->GetSession()).PSendSysMessage("You already have a pending service. Please log out to use it.");
@@ -137,6 +140,10 @@ class CharacterServices : public CreatureScript
           return false;
           
       ClearGossipMenuFor(player);
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+      if (action!=TbcOfferConfirmAction && action!=WrathOfferConfirmAction)
+        player->GetSession()->ClearControlledRelogOffer();
+#endif
 
       // Never allow a stale/forged legacy tier selection to bypass the
       // replacement menu. The status action cannot debit or grant anything.
@@ -171,12 +178,54 @@ class CharacterServices : public CreatureScript
           chat.PSendSysMessage("The passage offer could not be verified against your saved character. No gold was charged.");
         else
         {
-          chat.PSendSysMessage("Verified passage offer: {} gold. Delivery will require a controlled relog.",offer->copper/10000);
-          chat.PSendSysMessage("Purchase execution is not available yet. No gold was charged.");
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION) && COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION >= 1
+          // The token is bound to this NPC, attachment and exact immutable
+          // offer. No client-supplied price and no automatic debit.
+          auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),offer->era,
+            [shown=*offer](Player* current)
+            {
+              if (!CanChooseReference(current)) return;
+              auto fresh=sIndividualProgression->ReadControlledExpansionOffer(current,shown.era);
+              if (!fresh || fresh->era!=shown.era || fresh->copper!=shown.copper ||
+                  !IndividualProgressionAltPurchase::SameSnapshot(shown.before,fresh->before))
+              {
+                current->SendSystemMessage("Passage offer changed. No gold was charged.");
+                return;
+              }
+              // Do not invent durable quote revisions or writer proof.
+              current->SendSystemMessage("Passage confirmation verified. Purchase execution is not available yet. No gold was charged.");
+            });
+          if (token)
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+              "Confirm passage review ("+std::to_string(offer->copper/10000)+" gold)",
+              token,action==TbcOfferReviewAction?TbcOfferConfirmAction:WrathOfferConfirmAction,
+              "Confirm this exact offer for review only? No gold will be deducted.",0,false);
+            SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
+            return true;
+          }
+#endif
+          chat.PSendSysMessage("Passage confirmation is unavailable. No gold was charged.");
         }
         CloseGossipMenuFor(player);
         return true;
       }
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION) && COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION >= 1
+      if (action==TbcOfferConfirmAction || action==WrathOfferConfirmAction)
+      {
+        namespace E=IndividualProgressionExpansionPolicy;
+        bool queued=creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
+            player->GetSession()->ConfirmControlledRelogOffer(creature->GetGUID(),
+                static_cast<uint8>(action==TbcOfferConfirmAction?E::Era::Tbc:E::Era::Wrath),sender);
+        if (!queued)
+        {
+          player->GetSession()->ClearControlledRelogOffer();
+          ChatHandler(player->GetSession()).PSendSysMessage("Passage offer expired or changed. No gold was charged.");
+        }
+        CloseGossipMenuFor(player);
+        return true;
+      }
+#endif
 #endif
 
       if (action==ReferenceAutomaticPreviewAction || action==ReferenceUnlinkPreviewAction)
@@ -357,6 +406,8 @@ class CharacterServices : public CreatureScript
     static constexpr uint32 ReferenceManualChoiceAction = 56;
     static constexpr uint32 TbcOfferReviewAction = 57;
     static constexpr uint32 WrathOfferReviewAction = 58;
+    static constexpr uint32 TbcOfferConfirmAction = 59;
+    static constexpr uint32 WrathOfferConfirmAction = 60;
 
     static bool CanChooseReference(Player* player)
     {

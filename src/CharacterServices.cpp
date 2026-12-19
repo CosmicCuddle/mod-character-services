@@ -19,6 +19,18 @@ class CharacterServices : public CreatureScript
   public:
     CharacterServices() : CreatureScript("character_services") { }
 
+    static bool ProtectedPurchaseTestEnabled()
+    {
+#if defined(COSMIC_IP_PROTECTED_CONFIRMED_QUEUE_API_VERSION) && defined(COSMIC_PROTECTED_SUCCESSOR_LOGIN_API_VERSION)
+      return WorldSession::ProtectedWriteOwnershipEnabled() &&
+        sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalVezrathPurchases",false) &&
+        sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false) &&
+        sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false);
+#else
+      return false;
+#endif
+    }
+
     bool OnGossipHello(Player* player, Creature* creature) override
     {
       if (!sConfigMgr->GetOption<bool>("CharacterServices.Enable", false))
@@ -232,10 +244,22 @@ class CharacterServices : public CreatureScript
 #if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION) && COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION >= 1
           // The token is bound to this NPC, attachment and exact immutable
           // offer. No client-supplied price and no automatic debit.
+          bool const paidConfirmation=ProtectedPurchaseTestEnabled();
           auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),offer->era,
-            [shown=*offer](Player* current)
+            [shown=*offer,paidConfirmation](Player* current)
             {
               if (!CanChooseReference(current)) return;
+#if defined(COSMIC_IP_PROTECTED_CONFIRMED_QUEUE_API_VERSION) && defined(COSMIC_PROTECTED_SUCCESSOR_LOGIN_API_VERSION)
+              if (paidConfirmation)
+              {
+                bool queued=ProtectedPurchaseTestEnabled() &&
+                    sIndividualProgression->QueueConfirmedProtectedPurchase(current,shown);
+                current->SendSystemMessage(queued?
+                    "Purchase queued for controlled logout. Payment has not yet been confirmed.":
+                    "Purchase could not be queued. No gold was charged.");
+                return;
+              }
+#endif
 #if defined(COSMIC_IP_CONFIRMED_RELOG_PLAN_API_VERSION)
               if (sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false))
               {
@@ -262,9 +286,11 @@ class CharacterServices : public CreatureScript
           if (token)
           {
             AddGossipItemFor(player,GOSSIP_ICON_CHAT,
-              "Confirm passage review ("+std::to_string(offer->copper/10000)+" gold)",
+              std::string(paidConfirmation?"Confirm passage purchase (":"Confirm passage review (")+
+                  std::to_string(offer->copper/10000)+" gold)",
               token,action==TbcOfferReviewAction?TbcOfferConfirmAction:WrathOfferConfirmAction,
-              "Confirm this exact offer for review only? No gold will be deducted.",0,false);
+              paidConfirmation?"Confirm this exact purchase? You will be logged out. Gold is charged only if the protected purchase succeeds.":
+                  "Confirm this exact offer for review only? No gold will be deducted.",0,false);
             SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
             return true;
           }
@@ -314,9 +340,21 @@ class CharacterServices : public CreatureScript
         }
         // Separate service token namespace from the existing expansion era
         // values. The server retains the entire immutable offer.
+        bool const paidConfirmation=ProtectedPurchaseTestEnabled();
         auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),
-            ReferenceOfferToken(service),[offer=*shown](Player* current)
+            ReferenceOfferToken(service),[offer=*shown,paidConfirmation](Player* current)
             {
+#if defined(COSMIC_IP_PROTECTED_CONFIRMED_QUEUE_API_VERSION) && defined(COSMIC_PROTECTED_SUCCESSOR_LOGIN_API_VERSION)
+              if (paidConfirmation)
+              {
+                bool queued=CanChooseReference(current) && ProtectedPurchaseTestEnabled() &&
+                    sIndividualProgression->QueueConfirmedProtectedPurchase(current,offer);
+                current->SendSystemMessage(queued?
+                    "Purchase queued for controlled logout. Payment has not yet been confirmed.":
+                    "Purchase could not be queued. No gold was charged.");
+                return;
+              }
+#endif
 #if defined(COSMIC_IP_CONFIRMED_RELOG_PLAN_API_VERSION)
               if (CanChooseReference(current) &&
                   sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false))
@@ -352,8 +390,9 @@ class CharacterServices : public CreatureScript
             "; convenience surcharge (15%): "+FormatOfferCopper(shown->tariff.surcharge)+".";
         description+=" Total: "+FormatOfferCopper(shown->tariff.total)+
           "; available: "+FormatOfferCopper(shown->before.money)+
-          ". Confirm review only? No gold will be deducted.";
-        AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Confirm review ("+FormatOfferCopper(shown->tariff.total)+")",
+          (paidConfirmation?". Confirm purchase? You will be logged out. Gold is charged only if the protected purchase succeeds.":
+            ". Confirm review only? No gold will be deducted.");
+        AddGossipItemFor(player,GOSSIP_ICON_CHAT,std::string(paidConfirmation?"Confirm purchase (":"Confirm review (")+FormatOfferCopper(shown->tariff.total)+")",
           token,confirmAction,description,0,false);
         AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Back",GOSSIP_SENDER_MAIN,ReferenceOfferBackAction);
         SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());

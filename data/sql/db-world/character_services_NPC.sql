@@ -3,7 +3,7 @@
 
 SET
 @Entry = 390011,
-@Name = "Chronomancer Amberwind";
+@Name = "Chronomancer Vezrath";
 
 -- Clean up any existing entries safely
 DELETE FROM `creature_template` WHERE `entry` = @Entry;

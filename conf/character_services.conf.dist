@@ -67,6 +67,11 @@ CharacterServices.ProgressionTier.Enable = 1
 CharacterServices.ProgressionTier.MaxApplicableTier = 0
 CharacterServices.ProgressionTier.RequireAccountUnlock = 1
 
+# DEVELOPMENT ONLY: select the replacement progression status menu, not a
+# purchase feature. Leave disabled until managed persistence and gameplay
+# integration are approved. Legacy tier purchases are unavailable in this mode.
+CharacterServices.AltProgression.Enable = 0
+
 #
 #    CharacterServices.DynamicCost.Enable
 #        Description: Enables scaling cost based on the player's level: (player level / 80) * cost

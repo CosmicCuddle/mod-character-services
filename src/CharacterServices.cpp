@@ -8,11 +8,28 @@
 #include "Chat.h"
 #include "ScriptedGossip.h"
 #include "IndividualProgression.h"
+#include "CharacterServicesAltReferencePolicy.h"
+#include "DatabaseEnv.h"
+#include "Field.h"
+#include "QueryResult.h"
+#include "WorldSession.h"
 
 class CharacterServices : public CreatureScript
 {
   public:
     CharacterServices() : CreatureScript("character_services") { }
+
+    static bool ProtectedPurchaseTestEnabled()
+    {
+#if defined(COSMIC_IP_PROTECTED_CONFIRMED_QUEUE_API_VERSION) && defined(COSMIC_PROTECTED_SUCCESSOR_LOGIN_API_VERSION)
+      return WorldSession::ProtectedWriteOwnershipEnabled() &&
+        sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalVezrathPurchases",false) &&
+        sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false) &&
+        sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false);
+#else
+      return false;
+#endif
+    }
 
     bool OnGossipHello(Player* player, Creature* creature) override
     {
@@ -22,7 +39,16 @@ class CharacterServices : public CreatureScript
       if (!player || !player->GetSession())
           return false;
 
-      if (player->HasAtLoginFlag(AT_LOGIN_RENAME) || player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION))
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+      player->GetSession()->ClearControlledRelogOffer();
+#endif
+      if (HasPendingControlledPurchase(player))
+      {
+        ChatHandler(player->GetSession()).PSendSysMessage("A progression service is being processed. Please finish that service before choosing another.");
+        CloseGossipMenuFor(player);
+        return false;
+      }
+      if (HasPendingIdentityService(player))
       {
         ChatHandler(player->GetSession()).PSendSysMessage("You already have a pending service. Please log out to use it.");
         CloseGossipMenuFor(player);
@@ -38,8 +64,86 @@ class CharacterServices : public CreatureScript
       if (sConfigMgr->GetOption<bool>("CharacterServices.FactionChange.Enable", false))
         AddGossipItemFor(player, GOSSIP_ICON_INTERACT_1, "|TInterface/Icons/inv_bannerpvp_03:50:50|tChange My Faction", GOSSIP_SENDER_MAIN, 4, "Confirm Faction Change.", GetServiceCost(player, 4), false);
       
-      // Add progression tier purchase option if enabled
-      if (sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
+      // The new progression mode must never expose the old tier debit.
+      // Paid progression remains unavailable until the verified purchase
+      // caller exists. Free preference changes require separate admission proof.
+      if (UsesManagedProgressionMenu(player))
+      {
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Review my progression", GOSSIP_SENDER_MAIN, ManagedProgressionStatusAction);
+#if defined(COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION >= 1
+        // Read-only development offer review. Do not use a gossip money
+        // field or advertise a purchase until the writer gate is proven.
+        if (creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
+            sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
+        {
+#if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+          // Present only currently verified offers. The preview is not
+          // authority: selection and confirmation still re-read the exact
+          // character, reference and price. A bundle is possible only
+          // when two or more tiers remain (the tariff policy owns this).
+          if (auto travel=ReadReferenceOffer(player,PurchaseService::Travel))
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+              "Review Early Flight Paths ("+FormatOfferCopper(travel->tariff.total)+")",
+              GOSSIP_SENDER_MAIN,TravelOfferReviewAction);
+          if (auto next=ReadReferenceOffer(player,PurchaseService::NextTier))
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+              "Review Purchase Next Tier ("+FormatOfferCopper(next->tariff.total)+")",
+              GOSSIP_SENDER_MAIN,NextOfferReviewAction);
+            namespace T=IndividualProgressionAltTariff;
+            auto bundle=T::MakeQuote(next->tariff.start,next->ceiling,T::Kind::Complete);
+            if (bundle && next->before.money>=bundle->total)
+            {
+              // Verify every remaining marker, not just the next one.
+              auto complete=ReadReferenceOffer(player,PurchaseService::Complete);
+              if (complete)
+                AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+                  "Review Complete Catch-Up ("+FormatOfferCopper(complete->tariff.total)+")",
+                  GOSSIP_SENDER_MAIN,BundleOfferReviewAction);
+            }
+          }
+#endif
+          namespace E=IndividualProgressionExpansionPolicy;
+          if (sIndividualProgression->CanPurchaseExpansion(player,static_cast<uint8>(E::Era::Tbc),25000000)==E::PurchaseResult::Success)
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review The Burning Crusade passage (2,500 gold)",GOSSIP_SENDER_MAIN,TbcOfferReviewAction);
+          if (sIndividualProgression->CanPurchaseExpansion(player,static_cast<uint8>(E::Era::Wrath),75000000)==E::PurchaseResult::Success)
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Wrath of the Lich King passage (7,500 gold)",GOSSIP_SENDER_MAIN,WrathOfferReviewAction);
+        }
+#endif
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
+        // Only confirmed free preference changes may use the narrow reference
+        // transaction; paid progression and travel remain unavailable.
+        if (CanPreviewReferenceChange(player))
+        {
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
+          if (creature && creature->GetEntry()==390011 && CanChooseReference(player))
+          {
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 6
+            // Materialize the implicit default only if no preference row
+            // exists. Explicit manual and unlink choices remain untouched.
+            if (!player->GetSession()->CanRequestManagedReferenceChoice())
+              player->GetSession()->QueueDefaultReferenceInitialization(&CharacterServices::CanChooseReference);
+#endif
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Automatically choose my reference character",GOSSIP_SENDER_MAIN,ReferenceAutomaticChoiceAction,
+              "Use automatic reference selection? This is free and does not change your progression.",0,false);
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 5 && defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)
+            if (!player->GetSession()->CanRequestManagedReferenceChoice())
+              AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Choose another reference character",GOSSIP_SENDER_MAIN,ReferenceManualMenuAction);
+#endif
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Unlink my reference character",GOSSIP_SENDER_MAIN,ReferenceUnlinkChoiceAction,
+              "Unlink your reference? This is free and does not remove previously purchased progression or travel.",0,false);
+          }
+          else
+#endif
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review automatic reference selection (preview)",GOSSIP_SENDER_MAIN,ReferenceAutomaticPreviewAction);
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review unlinking my reference (preview)",GOSSIP_SENDER_MAIN,ReferenceUnlinkPreviewAction);
+          }
+        }
+#endif
+      }
+      // Preserve the established tier menu when the new features are off.
+      else if (sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
       {
         uint8 currentTier = sIndividualProgression->GetPlayerProgressionFromQuests(player);
         uint8 maxAllowedTier = sConfigMgr->GetOption<uint8>("CharacterServices.ProgressionTier.MaxApplicableTier", 0);
@@ -81,23 +185,349 @@ class CharacterServices : public CreatureScript
       return true;
     }
 
-    bool OnGossipSelect(Player* player, Creature* /*creature*/, uint32 /*sender*/, uint32 action) override
+    bool OnGossipSelect(Player* player, Creature* creature, uint32 sender, uint32 action) override
     {
       if (!player || !player->GetSession())
           return false;
           
       ClearGossipMenuFor(player);
+      // A stale menu must not collect another service payment while a
+      // confirmed controlled relog or an identity service is pending.
+      if (HasPendingControlledPurchase(player) || HasPendingIdentityService(player))
+      {
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+        player->GetSession()->ClearControlledRelogOffer();
+#endif
+        ChatHandler(player->GetSession()).PSendSysMessage("You already have a pending service. Please finish it before choosing another.");
+        CloseGossipMenuFor(player);
+        return false;
+      }
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+      if (action!=TbcOfferConfirmAction && action!=WrathOfferConfirmAction &&
+          action!=TravelOfferConfirmAction && action!=NextOfferConfirmAction && action!=BundleOfferConfirmAction)
+        player->GetSession()->ClearControlledRelogOffer();
+#endif
+
+      // Never allow a stale/forged legacy tier selection to bypass the
+      // replacement menu. The status action cannot debit or grant anything.
+      if (action == ManagedProgressionStatusAction)
+      {
+        if (sender != GOSSIP_SENDER_MAIN || !sConfigMgr->GetOption<bool>("CharacterServices.Enable", false) ||
+            !UsesManagedProgressionMenu(player))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        ShowManagedProgressionStatus(player);
+        CloseGossipMenuFor(player);
+        return true;
+      }
+
+#if defined(COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION >= 1
+      if (action==TbcOfferReviewAction || action==WrathOfferReviewAction)
+      {
+        if (sender!=GOSSIP_SENDER_MAIN || !creature || creature->GetEntry()!=390011 ||
+            !CanChooseReference(player) ||
+            !sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        namespace E=IndividualProgressionExpansionPolicy;
+        auto offer=sIndividualProgression->ReadControlledExpansionOffer(player,
+            static_cast<uint8>(action==TbcOfferReviewAction?E::Era::Tbc:E::Era::Wrath));
+        ChatHandler chat(player->GetSession());
+        if (!offer)
+          chat.PSendSysMessage("The passage offer could not be verified against your saved character. No gold was charged.");
+        else
+        {
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION) && COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION >= 1
+          // The token is bound to this NPC, attachment and exact immutable
+          // offer. No client-supplied price and no automatic debit.
+          bool const paidConfirmation=ProtectedPurchaseTestEnabled();
+          auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),offer->era,
+            [shown=*offer,paidConfirmation](Player* current)
+            {
+              if (!CanChooseReference(current)) return;
+#if defined(COSMIC_IP_PROTECTED_CONFIRMED_QUEUE_API_VERSION) && defined(COSMIC_PROTECTED_SUCCESSOR_LOGIN_API_VERSION)
+              if (paidConfirmation)
+              {
+                bool queued=ProtectedPurchaseTestEnabled() &&
+                    sIndividualProgression->QueueConfirmedProtectedPurchase(current,shown);
+                current->SendSystemMessage(queued?
+                    "Purchase queued for controlled logout. Payment has not yet been confirmed.":
+                    "Purchase could not be queued. No gold was charged.");
+                return;
+              }
+#endif
+#if defined(COSMIC_IP_CONFIRMED_RELOG_PLAN_API_VERSION)
+              if (sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false))
+              {
+                auto plan=sIndividualProgression->PrepareConfirmedRelogPurchase(current,shown);
+                // Real quote/preimage prepared in the owner callback. Until
+                // DEV-02's verified writer boundary is available, do not
+                // submit, queue a relog, or advertise a successful purchase.
+                current->SendSystemMessage(plan?
+                  "Purchase plan verified; protected payment execution is unavailable. No gold was charged.":
+                  "Purchase plan could not be verified. No gold was charged.");
+                return;
+              }
+#endif
+              auto fresh=sIndividualProgression->ReadControlledExpansionOffer(current,shown.era);
+              if (!fresh || fresh->era!=shown.era || fresh->copper!=shown.copper ||
+                  !IndividualProgressionAltPurchase::SameSnapshot(shown.before,fresh->before))
+              {
+                current->SendSystemMessage("Passage offer changed. No gold was charged.");
+                return;
+              }
+              // Do not invent durable quote revisions or writer proof.
+              current->SendSystemMessage("Passage confirmation verified. Purchase execution is not available yet. No gold was charged.");
+            });
+          if (token)
+          {
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+              std::string(paidConfirmation?"Confirm passage purchase (":"Confirm passage review (")+
+                  std::to_string(offer->copper/10000)+" gold)",
+              token,action==TbcOfferReviewAction?TbcOfferConfirmAction:WrathOfferConfirmAction,
+              paidConfirmation?"Confirm this exact purchase? You will be logged out. Gold is charged only if the protected purchase succeeds.":
+                  "Confirm this exact offer for review only? No gold will be deducted.",0,false);
+            SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
+            return true;
+          }
+#endif
+          chat.PSendSysMessage("Passage confirmation is unavailable. No gold was charged.");
+        }
+        CloseGossipMenuFor(player);
+        return true;
+      }
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION) && COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION >= 1
+      if (action==TbcOfferConfirmAction || action==WrathOfferConfirmAction)
+      {
+        namespace E=IndividualProgressionExpansionPolicy;
+        bool queued=creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
+            player->GetSession()->ConfirmControlledRelogOffer(creature->GetGUID(),
+                static_cast<uint8>(action==TbcOfferConfirmAction?E::Era::Tbc:E::Era::Wrath),sender);
+        if (!queued)
+        {
+          player->GetSession()->ClearControlledRelogOffer();
+          ChatHandler(player->GetSession()).PSendSysMessage("Passage offer expired or changed. No gold was charged.");
+        }
+        CloseGossipMenuFor(player);
+        return true;
+      }
+#endif
+#endif
+
+#if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION >= 1 && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+      if (action==TravelOfferReviewAction || action==NextOfferReviewAction || action==BundleOfferReviewAction)
+      {
+        if (sender!=GOSSIP_SENDER_MAIN || !creature || creature->GetEntry()!=390011 ||
+            !CanChooseReference(player) ||
+            !sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        namespace P=IndividualProgressionAltPurchase;
+        auto service=action==TravelOfferReviewAction?P::Service::Travel:
+            action==NextOfferReviewAction?P::Service::NextTier:P::Service::Complete;
+        auto shown=ReadReferenceOffer(player,service);
+        if (!shown)
+        {
+          ChatHandler(player->GetSession()).PSendSysMessage("This service is not currently available for your verified reference, character state or gold balance. No gold was charged.");
+          CloseGossipMenuFor(player);
+          return true;
+        }
+        // Separate service token namespace from the existing expansion era
+        // values. The server retains the entire immutable offer.
+        bool const paidConfirmation=ProtectedPurchaseTestEnabled();
+        auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),
+            ReferenceOfferToken(service),[offer=*shown,paidConfirmation](Player* current)
+            {
+#if defined(COSMIC_IP_PROTECTED_CONFIRMED_QUEUE_API_VERSION) && defined(COSMIC_PROTECTED_SUCCESSOR_LOGIN_API_VERSION)
+              if (paidConfirmation)
+              {
+                bool queued=CanChooseReference(current) && ProtectedPurchaseTestEnabled() &&
+                    sIndividualProgression->QueueConfirmedProtectedPurchase(current,offer);
+                current->SendSystemMessage(queued?
+                    "Purchase queued for controlled logout. Payment has not yet been confirmed.":
+                    "Purchase could not be queued. No gold was charged.");
+                return;
+              }
+#endif
+#if defined(COSMIC_IP_CONFIRMED_RELOG_PLAN_API_VERSION)
+              if (CanChooseReference(current) &&
+                  sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false))
+              {
+                auto plan=sIndividualProgression->PrepareConfirmedRelogPurchase(current,offer);
+                current->SendSystemMessage(plan?
+                  "Purchase plan verified; protected payment execution is unavailable. No gold was charged.":
+                  "Purchase plan could not be verified. No gold was charged.");
+                return;
+              }
+#endif
+              auto fresh=CanChooseReference(current)?ReadReferenceOffer(current,offer.service):std::nullopt;
+              if (!fresh || !SameReferenceOffer(offer,*fresh))
+              {
+                current->SendSystemMessage("The offer changed or expired. No gold was charged.");
+                return;
+              }
+              current->SendSystemMessage("Offer verified. Purchase execution is not available yet. No gold was charged.");
+            });
+        if (!token)
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        auto confirmAction=service==P::Service::Travel?TravelOfferConfirmAction:
+            service==P::Service::NextTier?NextOfferConfirmAction:BundleOfferConfirmAction;
+        std::string description=service==P::Service::Travel?
+          "Early Flight Paths: visibility only; normal faction, discovery and fares apply.":
+          "Current: "+GetProgressionTierName(shown->tariff.start)+"; target: "+
+          GetProgressionTierName(shown->tariff.target)+".";
+        if (service==P::Service::Complete)
+          description+=" Subtotal: "+FormatOfferCopper(shown->tariff.subtotal)+
+            "; convenience surcharge (15%): "+FormatOfferCopper(shown->tariff.surcharge)+".";
+        description+=" Total: "+FormatOfferCopper(shown->tariff.total)+
+          "; available: "+FormatOfferCopper(shown->before.money)+
+          (paidConfirmation?". Confirm purchase? You will be logged out. Gold is charged only if the protected purchase succeeds.":
+            ". Confirm review only? No gold will be deducted.");
+        AddGossipItemFor(player,GOSSIP_ICON_CHAT,std::string(paidConfirmation?"Confirm purchase (":"Confirm review (")+FormatOfferCopper(shown->tariff.total)+")",
+          token,confirmAction,description,0,false);
+        AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Back",GOSSIP_SENDER_MAIN,ReferenceOfferBackAction);
+        SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
+        return true;
+      }
+      if (action==TravelOfferConfirmAction || action==NextOfferConfirmAction || action==BundleOfferConfirmAction)
+      {
+        namespace P=IndividualProgressionAltPurchase;
+        auto service=action==TravelOfferConfirmAction?P::Service::Travel:
+          action==NextOfferConfirmAction?P::Service::NextTier:P::Service::Complete;
+        bool queued=creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
+          player->GetSession()->ConfirmControlledRelogOffer(creature->GetGUID(),ReferenceOfferToken(service),sender);
+        if (!queued)
+        {
+          player->GetSession()->ClearControlledRelogOffer();
+          ChatHandler(player->GetSession()).PSendSysMessage("Offer expired or changed. No gold was charged.");
+        }
+        CloseGossipMenuFor(player);
+        return true;
+      }
+      if (action==ReferenceOfferBackAction)
+      {
+        if (sender!=GOSSIP_SENDER_MAIN || !creature || creature->GetEntry()!=390011 || !CanChooseReference(player))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        return OnGossipHello(player,creature);
+      }
+#endif
+
+      if (action==ReferenceAutomaticPreviewAction || action==ReferenceUnlinkPreviewAction)
+      {
+        bool queued=false;
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
+        if (sender==GOSSIP_SENDER_MAIN && CanPreviewReferenceChange(player))
+          queued=player->GetSession()->QueueManagedReferencePreview(action==ReferenceAutomaticPreviewAction?0:2);
+#endif
+        if (!queued)
+          ChatHandler(player->GetSession()).PSendSysMessage("Reference preview unavailable. No change was saved.");
+        CloseGossipMenuFor(player);
+        return queued;
+      }
+
+      if (action==ReferenceAutomaticChoiceAction || action==ReferenceUnlinkChoiceAction)
+      {
+        bool queued=false;
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
+        if (sender==GOSSIP_SENDER_MAIN && creature && creature->GetEntry()==390011 && CanChooseReference(player))
+        {
+          auto* session=player->GetSession();
+          uint8 mode=action==ReferenceAutomaticChoiceAction?0:2;
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 4
+          if (!session->CanRequestManagedReferenceChoice())
+            queued=session->QueueExclusiveReferenceChoice(mode,&CharacterServices::CanChooseReference);
+          else
+#endif
+            queued=session->QueueManagedReferenceChoice(mode,&CharacterServices::CanChooseReference);
+        }
+#endif
+        if (!queued)
+          ChatHandler(player->GetSession()).PSendSysMessage("Reference change unavailable. No gold was charged.");
+        CloseGossipMenuFor(player);
+        return queued;
+      }
+
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 5 && defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)
+      if (action==ReferenceManualMenuAction || action==ReferenceManualChoiceAction)
+      {
+        if (!creature || creature->GetEntry()!=390011 || !CanChooseReference(player) ||
+            player->GetSession()->CanRequestManagedReferenceChoice())
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        auto reports=sIndividualProgression->ReadAuditedReferenceReports(player);
+        if (!reports)
+        {
+          ChatHandler(player->GetSession()).PSendSysMessage("Verified reference eligibility is unavailable. No change was saved.");
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        if (action==ReferenceManualMenuAction)
+        {
+          if (sender!=GOSSIP_SENDER_MAIN)
+          {
+            CloseGossipMenuFor(player);
+            return false;
+          }
+          if (reports->empty())
+          {
+            ChatHandler(player->GetSession()).PSendSysMessage("No independently authorized reference characters are currently available.");
+            CloseGossipMenuFor(player);
+            return true;
+          }
+          // This is a free identity choice, not a paid tier quote. The
+          // server-owned gossip sender is the candidate GUID, not a price.
+          for (auto const& report:*reports)
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,report.name+" — "+GetProgressionTierName(report.eligibleStage),
+              report.guid,ReferenceManualChoiceAction,
+              "Choose "+report.name+" as your reference? No gold or progression changes.",0,false);
+          SendGossipMenuFor(player,DEFAULT_GOSSIP_MESSAGE,creature->GetGUID());
+          return true;
+        }
+        // Re-resolve this same character; never reinterpret a stale list
+        // index as another identity or substitute the automatic reference.
+        auto chosen=std::find_if(reports->begin(),reports->end(),[sender](auto const& report){return report.guid==sender;});
+        bool queued=chosen!=reports->end() &&
+            player->GetSession()->QueueExclusiveReferenceChoice(1,&CharacterServices::CanChooseReference,
+                chosen->guid,chosen->authorizationRevision);
+        if (!queued)
+          ChatHandler(player->GetSession()).PSendSysMessage("Reference choice unavailable or stale. No gold was charged.");
+        CloseGossipMenuFor(player);
+        return queued;
+      }
+#endif
 
       // Handle progression tier purchases (action IDs 100+)
       if (action >= 100)
       {
-        if (!sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
+        if (UsesManagedProgressionMenu(player) || !sConfigMgr->GetOption<bool>("CharacterServices.ProgressionTier.Enable", false))
         {
           CloseGossipMenuFor(player);
           return false;
         }
 
-        uint8 tierToPurchase = action - 100;
+        // Validate the full-width action before narrowing to uint8. Future
+        // service actions and malformed values must not wrap into a legal tier.
+        if (action > 100u + static_cast<uint32>(PROGRESSION_WOTLK_TIER_5))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+
+        uint8 tierToPurchase = static_cast<uint8>(action - 100);
 
         // Validate the purchase before taking any money so a failed service never costs gold
         if (!CanPurchaseProgressionTier(player, tierToPurchase))
@@ -160,6 +590,230 @@ class CharacterServices : public CreatureScript
       CloseGossipMenuFor(player);
 
       return true;
+    }
+
+    // Disjoint from identity services (1-4) and legacy progression (100+).
+    static constexpr uint32 ManagedProgressionStatusAction = 50;
+    static constexpr uint32 ReferenceAutomaticPreviewAction = 51;
+    static constexpr uint32 ReferenceUnlinkPreviewAction = 52;
+    static constexpr uint32 ReferenceAutomaticChoiceAction = 53;
+    static constexpr uint32 ReferenceUnlinkChoiceAction = 54;
+    static constexpr uint32 ReferenceManualMenuAction = 55;
+    static constexpr uint32 ReferenceManualChoiceAction = 56;
+    static constexpr uint32 TbcOfferReviewAction = 57;
+    static constexpr uint32 WrathOfferReviewAction = 58;
+    static constexpr uint32 TbcOfferConfirmAction = 59;
+    static constexpr uint32 WrathOfferConfirmAction = 60;
+    static constexpr uint32 TravelOfferReviewAction = 61;
+    static constexpr uint32 NextOfferReviewAction = 62;
+    static constexpr uint32 BundleOfferReviewAction = 63;
+    static constexpr uint32 TravelOfferConfirmAction = 64;
+    static constexpr uint32 NextOfferConfirmAction = 65;
+    static constexpr uint32 BundleOfferConfirmAction = 66;
+    static constexpr uint32 ReferenceOfferBackAction = 67;
+
+#if defined(COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_REFERENCE_OFFER_API_VERSION >= 1 && defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+    using ReferenceOffer=IndividualProgression::ControlledReferenceOffer;
+    using PurchaseService=IndividualProgressionAltPurchase::Service;
+    static uint8 ReferenceOfferToken(PurchaseService service)
+    {
+      return static_cast<uint8>(16+static_cast<uint8>(service));
+    }
+    static std::optional<ReferenceOffer> ReadReferenceOffer(Player* player,PurchaseService service)
+    {
+      if (service==PurchaseService::Travel)
+        return sIndividualProgression->ReadControlledTravelOffer(player);
+      return sIndividualProgression->ReadControlledVanillaOffer(player,service);
+    }
+    static bool SameReferenceOffer(ReferenceOffer const& a,ReferenceOffer const& b)
+    {
+      return a.service==b.service && a.ceiling==b.ceiling && a.referenceGuid==b.referenceGuid &&
+        a.preferenceRevision==b.preferenceRevision && a.authorizationRevision==b.authorizationRevision &&
+        a.tariff.start==b.tariff.start && a.tariff.target==b.tariff.target &&
+        a.tariff.subtotal==b.tariff.subtotal && a.tariff.surcharge==b.tariff.surcharge &&
+        a.tariff.total==b.tariff.total && IndividualProgressionAltPurchase::SameSnapshot(a.before,b.before);
+    }
+    static std::string FormatOfferCopper(uint32 copper)
+    {
+      return std::to_string(copper/10000)+"g "+std::to_string(copper/100%100)+"s "+
+        std::to_string(copper%100)+"c";
+    }
+#endif
+
+    static bool HasPendingIdentityService(Player* player)
+    {
+      return player && (player->HasAtLoginFlag(AT_LOGIN_RENAME) ||
+          player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) ||
+          player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) ||
+          player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION));
+    }
+
+    static bool HasPendingControlledPurchase(Player* player)
+    {
+#if defined(COSMIC_CONTROLLED_RELOG_SAVE_API_VERSION) && COSMIC_CONTROLLED_RELOG_SAVE_API_VERSION >= 2
+      return player && player->GetSession() && player->GetSession()->HasControlledRelogSavePending();
+#else
+      (void)player;
+      return false;
+#endif
+    }
+
+    static bool CanChooseReference(Player* player)
+    {
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
+      return CanPreviewReferenceChange(player) && player->IsInWorld() &&
+          !player->IsBeingTeleportedNear() && !player->IsBeingTeleportedFar() &&
+          !HasPendingIdentityService(player) && !HasPendingControlledPurchase(player) &&
+          (player->GetSession()->CanRequestManagedReferenceChoice()
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 4
+           || sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false)
+#endif
+          );
+#else
+      return false;
+#endif
+    }
+
+    static bool CanPreviewReferenceChange(Player* player)
+    {
+#if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
+      return player && player->GetSession() && player->HasPaidExpansionSnapshotLoad() &&
+          !player->GetSession()->IsHeadless() && player->GetSession()->GetSecurity()==SEC_PLAYER &&
+          !player->IsGameMaster() && !sIndividualProgression->isGMAccount(player) &&
+          sIndividualProgression->isNormalAccount(player) &&
+          sConfigMgr->GetOption<bool>("CharacterServices.Enable",false) &&
+          sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable",false);
+#else
+      return false;
+#endif
+    }
+
+    bool UsesManagedProgressionMenu(Player* player) const
+    {
+      if (!player)
+        return false;
+#if defined(COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION) && COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION >= 4
+      // A reload cannot restore a legacy debit path for an attached
+      // experimental snapshot character.
+      if (player->HasPaidExpansionSnapshotLoad())
+        return true;
+#endif
+      if (sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable", false))
+        return true;
+#if defined(COSMIC_IP_PAID_EXPANSION_API_VERSION) && COSMIC_IP_PAID_EXPANSION_API_VERSION >= 1
+      // Paid expansion access and the old direct tier grants must never
+      // coexist for gated human characters.
+      if (sIndividualProgression->IsPaidExpansionActive() && sIndividualProgression->isNormalAccount(player))
+        return true;
+#endif
+      return false;
+    }
+
+    void ShowManagedProgressionStatus(Player* player)
+    {
+      uint8 raw = sIndividualProgression->GetPlayerProgressionFromQuests(player);
+      ChatHandler chat(player->GetSession());
+      chat.PSendSysMessage("Your recorded progression: {}.", GetProgressionTierName(raw));
+#if defined(COSMIC_IP_PAID_EXPANSION_API_VERSION) && COSMIC_IP_PAID_EXPANSION_API_VERSION >= 1
+      if (sIndividualProgression->IsPaidExpansionActive() && sIndividualProgression->isNormalAccount(player))
+      {
+        namespace E = IndividualProgressionExpansionPolicy;
+        uint8 effective = sIndividualProgression->GetEffectiveProgression(player);
+        if (effective != raw)
+          chat.PSendSysMessage("Your current access is limited to {}.", GetProgressionTierName(effective));
+        if (raw == E::VanillaFinalStage &&
+            sIndividualProgression->CanPurchaseExpansion(player, static_cast<uint8>(E::Era::Tbc), 25000000) == E::PurchaseResult::AlreadyOwned)
+          chat.PSendSysMessage("Your TBC access is recognised. Complete Into the Breach (10259) if still required for your character.");
+      }
+#endif
+      ShowReferencePreference(player);
+#if defined(COSMIC_IP_ALT_OBSERVATION_REPORT_API_VERSION) && COSMIC_IP_ALT_OBSERVATION_REPORT_API_VERSION >= 1
+      if (CanPreviewReferenceChange(player))
+      {
+        auto observations=sIndividualProgression->ReadAltObservationReports(player);
+        if (!observations)
+          chat.PSendSysMessage("Saved milestone observations could not be verified.");
+        else if (observations->empty())
+          chat.PSendSysMessage("No other character has matching saved milestone observations.");
+        else
+        {
+          chat.PSendSysMessage("Saved milestone observations (not verified reference eligibility):");
+          for (auto const& report:*observations)
+            chat.PSendSysMessage("{}: {}.", report.name,GetProgressionTierName(report.observedStage));
+        }
+      }
+#endif
+      chat.PSendSysMessage("Progression purchases are not currently available. No gold has been charged.");
+    }
+
+    void ShowReferencePreference(Player* player)
+    {
+      // Only an explicitly selected development mode with the managed
+      // snapshot can read the candidate schema. Never query it in legacy
+      // mode or interpret a failed query as an automatic selection.
+#if defined(COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION) && COSMIC_CACHED_PAID_EXPANSION_RECEIPT_API_VERSION >= 4
+      if (!sConfigMgr->GetOption<bool>("CharacterServices.AltProgression.Enable", false) ||
+          !player->HasPaidExpansionSnapshotLoad()) return;
+      namespace R = CharacterServicesAltReference;
+      auto const buyer = player->GetGUID().GetCounter();
+      auto const account = player->GetSession()->GetAccountId();
+      // One consistent read of the persisted preference and current
+      // ownership/name. This is presentation only, not earned evidence.
+      QueryResult row = CharacterDatabase.Query(
+          "SELECT r.mode,r.reference_guid,r.revision,ref.name FROM characters c "
+          "LEFT JOIN ip_alt_reference r ON r.buyer_guid=c.guid "
+          "LEFT JOIN characters ref ON ref.guid=r.reference_guid AND ref.account=c.account AND ref.deleteDate IS NULL "
+          "WHERE c.guid={} AND c.account={} AND c.deleteDate IS NULL", buyer, account);
+      ChatHandler chat(player->GetSession());
+      if (!row || row->GetRowCount()!=1)
+      {
+        chat.PSendSysMessage("Your reference preference could not be read. No reference has been selected.");
+        return;
+      }
+      auto* fields = row->Fetch();
+      auto preference = R::DecodePreference(buyer,
+          fields[0].IsNull() ? std::nullopt : std::optional<uint8>{fields[0].Get<uint8>()},
+          fields[1].IsNull() ? std::nullopt : std::optional<uint32>{fields[1].Get<uint32>()},
+          fields[2].IsNull() ? std::nullopt : std::optional<uint64>{fields[2].Get<uint64>()});
+      if (!preference)
+      {
+        chat.PSendSysMessage("Your reference preference is invalid. No reference has been selected.");
+        return;
+      }
+#if defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)
+      auto verified=sIndividualProgression->ReadAuditedReferenceReports(player);
+      if (verified && preference->mode!=R::Mode::Unlinked)
+      {
+        auto it=preference->mode==R::Mode::Automatic?verified->begin():
+          std::find_if(verified->begin(),verified->end(),[&](auto const& report){return report.guid==preference->guid;});
+        if (it!=verified->end())
+        {
+          chat.PSendSysMessage("Reference: {} ({}, verified eligible {}).",it->name,
+            preference->mode==R::Mode::Automatic?"automatic":"manual",GetProgressionTierName(it->eligibleStage));
+          return;
+        }
+        chat.PSendSysMessage(preference->mode==R::Mode::Automatic?
+          "Reference preference: automatic; no verified candidate is available.":
+          "Reference preference: manual; the selected character is no longer verified. Choose another or return to automatic.");
+        return;
+      }
+#endif
+      switch (preference->mode)
+      {
+        case R::Mode::Automatic:
+          chat.PSendSysMessage("Reference preference: automatic. Eligible characters have not yet been verified.");
+          break;
+        case R::Mode::Manual:
+          if (fields[3].IsNull())
+            chat.PSendSysMessage("Reference preference: manual. The saved character is no longer available on this account.");
+          else
+            chat.PSendSysMessage("Reference preference: {} (manual; eligibility not verified).", fields[3].Get<std::string>());
+          break;
+        case R::Mode::Unlinked:
+          chat.PSendSysMessage("Reference preference: unlinked.");
+          break;
+      }
+#endif
     }
 
     // Returns whether a standard service action (1-4) is enabled in the config.

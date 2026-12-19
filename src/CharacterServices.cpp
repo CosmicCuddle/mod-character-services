@@ -81,9 +81,14 @@ class CharacterServices : public CreatureScript
             namespace T=IndividualProgressionAltTariff;
             auto bundle=T::MakeQuote(next->tariff.start,next->ceiling,T::Kind::Complete);
             if (bundle && next->before.money>=bundle->total)
-              AddGossipItemFor(player,GOSSIP_ICON_CHAT,
-                "Review Complete Catch-Up ("+FormatOfferCopper(bundle->total)+")",
-                GOSSIP_SENDER_MAIN,BundleOfferReviewAction);
+            {
+              // Verify every remaining marker, not just the next one.
+              auto complete=ReadReferenceOffer(player,PurchaseService::Complete);
+              if (complete)
+                AddGossipItemFor(player,GOSSIP_ICON_CHAT,
+                  "Review Complete Catch-Up ("+FormatOfferCopper(complete->tariff.total)+")",
+                  GOSSIP_SENDER_MAIN,BundleOfferReviewAction);
+            }
           }
 #endif
           namespace E=IndividualProgressionExpansionPolicy;

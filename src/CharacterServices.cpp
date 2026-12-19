@@ -80,6 +80,12 @@ class CharacterServices : public CreatureScript
 #if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
           if (creature && creature->GetEntry()==390011 && CanChooseReference(player))
           {
+#if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 6
+            // Materialize the implicit default only if no preference row
+            // exists. Explicit manual and unlink choices remain untouched.
+            if (!player->GetSession()->CanRequestManagedReferenceChoice())
+              player->GetSession()->QueueDefaultReferenceInitialization(&CharacterServices::CanChooseReference);
+#endif
             AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Automatically choose my reference character",GOSSIP_SENDER_MAIN,ReferenceAutomaticChoiceAction,
               "Use automatic reference selection? This is free and does not change your progression.",0,false);
 #if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 5 && defined(COSMIC_IP_AUDITED_REFERENCE_API_VERSION)

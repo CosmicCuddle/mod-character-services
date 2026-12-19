@@ -30,7 +30,13 @@ class CharacterServices : public CreatureScript
 #if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
       player->GetSession()->ClearControlledRelogOffer();
 #endif
-      if (player->HasAtLoginFlag(AT_LOGIN_RENAME) || player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) || player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION))
+      if (HasPendingControlledPurchase(player))
+      {
+        ChatHandler(player->GetSession()).PSendSysMessage("A progression service is being processed. Please finish that service before choosing another.");
+        CloseGossipMenuFor(player);
+        return false;
+      }
+      if (HasPendingIdentityService(player))
       {
         ChatHandler(player->GetSession()).PSendSysMessage("You already have a pending service. Please log out to use it.");
         CloseGossipMenuFor(player);
@@ -153,6 +159,17 @@ class CharacterServices : public CreatureScript
           return false;
           
       ClearGossipMenuFor(player);
+      // A stale menu must not collect another service payment while a
+      // confirmed controlled relog or an identity service is pending.
+      if (HasPendingControlledPurchase(player) || HasPendingIdentityService(player))
+      {
+#if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
+        player->GetSession()->ClearControlledRelogOffer();
+#endif
+        ChatHandler(player->GetSession()).PSendSysMessage("You already have a pending service. Please finish it before choosing another.");
+        CloseGossipMenuFor(player);
+        return false;
+      }
 #if defined(COSMIC_CONTROLLED_RELOG_OFFER_API_VERSION)
       if (action!=TbcOfferConfirmAction && action!=WrathOfferConfirmAction &&
           action!=TravelOfferConfirmAction && action!=NextOfferConfirmAction && action!=BundleOfferConfirmAction)
@@ -564,13 +581,30 @@ class CharacterServices : public CreatureScript
     }
 #endif
 
+    static bool HasPendingIdentityService(Player* player)
+    {
+      return player && (player->HasAtLoginFlag(AT_LOGIN_RENAME) ||
+          player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) ||
+          player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) ||
+          player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION));
+    }
+
+    static bool HasPendingControlledPurchase(Player* player)
+    {
+#if defined(COSMIC_CONTROLLED_RELOG_SAVE_API_VERSION) && COSMIC_CONTROLLED_RELOG_SAVE_API_VERSION >= 2
+      return player && player->GetSession() && player->GetSession()->HasControlledRelogSavePending();
+#else
+      (void)player;
+      return false;
+#endif
+    }
+
     static bool CanChooseReference(Player* player)
     {
 #if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 3
       return CanPreviewReferenceChange(player) && player->IsInWorld() &&
           !player->IsBeingTeleportedNear() && !player->IsBeingTeleportedFar() &&
-          !player->HasAtLoginFlag(AT_LOGIN_RENAME) && !player->HasAtLoginFlag(AT_LOGIN_CUSTOMIZE) &&
-          !player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) && !player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION) &&
+          !HasPendingIdentityService(player) && !HasPendingControlledPurchase(player) &&
           (player->GetSession()->CanRequestManagedReferenceChoice()
 #if COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 4
            || sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false)

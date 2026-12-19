@@ -193,6 +193,19 @@ class CharacterServices : public CreatureScript
             [shown=*offer](Player* current)
             {
               if (!CanChooseReference(current)) return;
+#if defined(COSMIC_IP_CONFIRMED_RELOG_PLAN_API_VERSION)
+              if (sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false))
+              {
+                auto plan=sIndividualProgression->PrepareConfirmedRelogPurchase(current,shown);
+                // Real quote/preimage prepared in the owner callback. Until
+                // DEV-02's verified writer boundary is available, do not
+                // submit, queue a relog, or advertise a successful purchase.
+                current->SendSystemMessage(plan?
+                  "Purchase plan verified; protected payment execution is unavailable. No gold was charged.":
+                  "Purchase plan could not be verified. No gold was charged.");
+                return;
+              }
+#endif
               auto fresh=sIndividualProgression->ReadControlledExpansionOffer(current,shown.era);
               if (!fresh || fresh->era!=shown.era || fresh->copper!=shown.copper ||
                   !IndividualProgressionAltPurchase::SameSnapshot(shown.before,fresh->before))
@@ -261,6 +274,17 @@ class CharacterServices : public CreatureScript
         auto token=player->GetSession()->StageControlledRelogOffer(creature->GetGUID(),
             ReferenceOfferToken(service),[offer=*shown](Player* current)
             {
+#if defined(COSMIC_IP_CONFIRMED_RELOG_PLAN_API_VERSION)
+              if (CanChooseReference(current) &&
+                  sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalControlledRelogPayments",false))
+              {
+                auto plan=sIndividualProgression->PrepareConfirmedRelogPurchase(current,offer);
+                current->SendSystemMessage(plan?
+                  "Purchase plan verified; protected payment execution is unavailable. No gold was charged.":
+                  "Purchase plan could not be verified. No gold was charged.");
+                return;
+              }
+#endif
               auto fresh=CanChooseReference(current)?ReadReferenceOffer(current,offer.service):std::nullopt;
               if (!fresh || !SameReferenceOffer(offer,*fresh))
               {

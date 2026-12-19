@@ -49,6 +49,19 @@ class CharacterServices : public CreatureScript
       if (UsesManagedProgressionMenu(player))
       {
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Review my progression", GOSSIP_SENDER_MAIN, ManagedProgressionStatusAction);
+#if defined(COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION >= 1
+        // Read-only development offer review. Do not use a gossip money
+        // field or advertise a purchase until the writer gate is proven.
+        if (creature && creature->GetEntry()==390011 && CanChooseReference(player) &&
+            sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
+        {
+          namespace E=IndividualProgressionExpansionPolicy;
+          if (sIndividualProgression->CanPurchaseExpansion(player,static_cast<uint8>(E::Era::Tbc),25000000)==E::PurchaseResult::Success)
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review The Burning Crusade passage (2,500 gold)",GOSSIP_SENDER_MAIN,TbcOfferReviewAction);
+          if (sIndividualProgression->CanPurchaseExpansion(player,static_cast<uint8>(E::Era::Wrath),75000000)==E::PurchaseResult::Success)
+            AddGossipItemFor(player,GOSSIP_ICON_CHAT,"Review Wrath of the Lich King passage (7,500 gold)",GOSSIP_SENDER_MAIN,WrathOfferReviewAction);
+        }
+#endif
 #if defined(COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION) && COSMIC_MANAGED_REFERENCE_SESSION_API_VERSION >= 2
         // Only confirmed free preference changes may use the narrow reference
         // transaction; paid progression and travel remain unavailable.
@@ -139,6 +152,32 @@ class CharacterServices : public CreatureScript
         CloseGossipMenuFor(player);
         return true;
       }
+
+#if defined(COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION) && COSMIC_IP_CONTROLLED_EXPANSION_OFFER_API_VERSION >= 1
+      if (action==TbcOfferReviewAction || action==WrathOfferReviewAction)
+      {
+        if (sender!=GOSSIP_SENDER_MAIN || !creature || creature->GetEntry()!=390011 ||
+            !CanChooseReference(player) ||
+            !sConfigMgr->GetOption<bool>("CosmicAltProgression.ExperimentalLoginSnapshot",false))
+        {
+          CloseGossipMenuFor(player);
+          return false;
+        }
+        namespace E=IndividualProgressionExpansionPolicy;
+        auto offer=sIndividualProgression->ReadControlledExpansionOffer(player,
+            static_cast<uint8>(action==TbcOfferReviewAction?E::Era::Tbc:E::Era::Wrath));
+        ChatHandler chat(player->GetSession());
+        if (!offer)
+          chat.PSendSysMessage("The passage offer could not be verified against your saved character. No gold was charged.");
+        else
+        {
+          chat.PSendSysMessage("Verified passage offer: {} gold. Delivery will require a controlled relog.",offer->copper/10000);
+          chat.PSendSysMessage("Purchase execution is not available yet. No gold was charged.");
+        }
+        CloseGossipMenuFor(player);
+        return true;
+      }
+#endif
 
       if (action==ReferenceAutomaticPreviewAction || action==ReferenceUnlinkPreviewAction)
       {
@@ -316,6 +355,8 @@ class CharacterServices : public CreatureScript
     static constexpr uint32 ReferenceUnlinkChoiceAction = 54;
     static constexpr uint32 ReferenceManualMenuAction = 55;
     static constexpr uint32 ReferenceManualChoiceAction = 56;
+    static constexpr uint32 TbcOfferReviewAction = 57;
+    static constexpr uint32 WrathOfferReviewAction = 58;
 
     static bool CanChooseReference(Player* player)
     {
